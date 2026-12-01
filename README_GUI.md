@@ -13,6 +13,15 @@ python gui.py
 
 要求 Python 3.12+。先跑通源码版，不用打包 exe。
 
+## 打包成 Windows exe（不用装 Python，双击就能用）
+
+上游打包用 cx_Freeze，本窗口版沿用同一套，只换入口：
+
+- 打包脚本：`setup_gui.py`（入口 `gui.py` → `DouK-GUI.exe`，窗口模式 `Win32GUI`，不弹黑框）
+- 自动构建：`.github/workflows/build-gui-exe.yml`（手动触发）
+
+在 fork 的 GitHub 页面操作：Actions → “构建窗口版可执行文件” → Run workflow → 等它跑完 → 在该次运行页下载 `DouK-GUI_Windows_X64_日期` 压缩包/文件夹，解压后双击 `DouK-GUI.exe`。产物未签名，Windows SmartScreen 出现时点“更多信息 → 仍要运行”。
+
 ## 界面怎么填
 
 | 栏位 | 说明 |
