@@ -48,6 +48,10 @@ else:
     SCRIPT_DIR = Path(__file__).resolve().parent
 STATE_FILE = SCRIPT_DIR / "gui_state.json"
 
+# 默认保存位置：桌面（用户定）。文件存到桌面下的 Download 文件夹。
+_DESKTOP = Path.home() / "Desktop"
+DEFAULT_ROOT = _DESKTOP if _DESKTOP.is_dir() else SCRIPT_DIR
+
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b\[[0-9;]*m")
 COOKIE_MIN_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+=([^;\s][^;]*)")
 # 原项目 src/link/extractor.py 里账号主页链接的正则（只取 sec_user_id 部分）
@@ -318,7 +322,11 @@ class App(tk.Tk):
         folder_row.pack(fill="x", **pad)
         self.folder_entry = ttk.Entry(folder_row)
         self.folder_entry.pack(side="left", fill="x", expand=True)
-        self.folder_entry.insert(0, self._state.get("root", str(SCRIPT_DIR)))
+        saved_root = self._state.get("root", "")
+        if not saved_root or not Path(saved_root).is_dir():
+            # 旧版存的 library.zip 路径之类无效值直接丢弃，用新默认（桌面）
+            saved_root = str(DEFAULT_ROOT)
+        self.folder_entry.insert(0, saved_root)
         ttk.Button(folder_row, text="浏览…", command=self._choose_folder).pack(side="left", padx=(6, 0))
         ttk.Button(folder_row, text="打开下载目录", command=self._open_download_folder).pack(side="left", padx=(6, 0))
         ttk.Label(
@@ -352,13 +360,13 @@ class App(tk.Tk):
         self.after(150, self._poll_log)
 
     def _choose_folder(self):
-        d = filedialog.askdirectory(initialdir=self.folder_entry.get() or str(SCRIPT_DIR))
+        d = filedialog.askdirectory(initialdir=self.folder_entry.get() or str(DEFAULT_ROOT))
         if d:
             self.folder_entry.delete(0, tk.END)
             self.folder_entry.insert(0, d)
 
     def _open_download_folder(self):
-        root_dir = self.folder_entry.get().strip() or str(SCRIPT_DIR)
+        root_dir = self.folder_entry.get().strip() or str(DEFAULT_ROOT)
         download_dir = Path(root_dir) / "Download"
         try:
             download_dir.mkdir(parents=True, exist_ok=True)
@@ -494,7 +502,7 @@ class App(tk.Tk):
         if cookie and not COOKIE_MIN_RE.search(cookie):
             messagebox.showwarning("Cookie 不对", "Cookie 里至少要有一段 key=value 的内容，请重新复制。")
             return
-        root_dir = self.folder_entry.get().strip() or str(SCRIPT_DIR)
+        root_dir = self.folder_entry.get().strip() or str(DEFAULT_ROOT)
         if not Path(root_dir).is_dir():
             messagebox.showwarning("保存位置不对", f"文件夹不存在：{root_dir}")
             return
