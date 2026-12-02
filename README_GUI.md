@@ -22,13 +22,20 @@ python gui.py
 
 在 fork 的 GitHub 页面操作：Actions → “构建窗口版可执行文件” → Run workflow → 等它跑完 → 在该次运行页下载 `DouK-GUI_Windows_X64_日期` 压缩包/文件夹，解压后双击 `DouK-GUI.exe`。产物未签名，Windows SmartScreen 出现时点“更多信息 → 仍要运行”。
 
+## Cookie 获取：两种方式
+
+- **登录授权拿 Cookie（推荐）**：点「登录抖音，自动获取 Cookie」，会弹出本机 Edge，在里面扫码登录抖音，登录完点「我已登录，获取 Cookie」，Cookie 会自动填进输入框。登录态存在 exe 目录下的 `.edge-profile` 里，下次一般不用重新登录。源码版运行需要先装一个小库：`pip install websocket-client`（exe 版已内置）。
+- **手动粘贴**：以前的老办法，从浏览器开发者工具里复制 Cookie 粘进来也行；留空则用已保存的配置。
+
 ## 界面怎么填
 
 | 栏位 | 说明 |
 |---|---|
 | 账号主页链接 | `https://www.douyin.com/user/...`；短链 `https://v.douyin.com/...` 也能直接粘，由原项目联网解析 |
 | Cookie（抖音） | 留空用已保存的配置；填了就保存并覆盖 `Volume/settings.json` 里的 `cookie` |
-| 保存位置 | 默认程序目录；文件存到该目录下的 `Download` 文件夹（原项目 root + folder_name 的规则） |
+| 保存位置 | 默认程序目录；文件存到该目录下的 `Download` 文件夹（原项目 root + folder_name 的规则）；「打开下载目录」直接打开 `Download` 文件夹看已下载的视频 |
+
+> 注意：第一版 exe 有个 bug，默认保存位置会指到 `...\lib\library.zip`（打包后 `__file__` 的路径），已修：exe 版现在默认就是 exe 所在目录。如果还看到 library.zip，说明跑的是旧版 exe，请用新版。
 | 免责声明复选框 | 必须勾选，第一次勾选后会记住（`gui_state.json`），并写入原项目数据库的 Disclaimer 配置 |
 | 开始下载 | 下载时按钮变灰，进度条和“已下载 x / 共 y 个”实时更新，日志框显示程序输出 |
 

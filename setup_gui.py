@@ -14,6 +14,7 @@ build_exe_options = {
     "packages": [
         "rich",
         "uvicorn",
+        "websocket",
     ],
     "include_files": [
         ("locale", "locale"),

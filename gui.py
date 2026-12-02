@@ -30,13 +30,22 @@ import json
 import os
 import queue
 import re
+import shutil
+import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
+import urllib.request
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+# 打包成 exe 后 __file__ 会指到 lib/library.zip 里面（见截图里保存位置
+# 默认成了 ...\lib\library.zip），所以 exe 里用 exe 所在目录当根目录。
+if getattr(sys, "frozen", False):
+    SCRIPT_DIR = Path(sys.executable).resolve().parent
+else:
+    SCRIPT_DIR = Path(__file__).resolve().parent
 STATE_FILE = SCRIPT_DIR / "gui_state.json"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b\[[0-9;]*m")
@@ -48,6 +57,124 @@ DOUYIN_URL_RE = re.compile(r"https?://[^\s\"<>\\^`{|}]+douyin\.com[^\s]*|https?:
 
 def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text).replace("\r", "\n")
+
+
+def find_edge_exe() -> str | None:
+    """找本机 Edge 浏览器（Windows 10/11 自带）。"""
+    found = shutil.which("msedge")
+    if found:
+        return found
+    for cand in (
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ):
+        if Path(cand).is_file():
+            return cand
+    return None
+
+
+class EdgeLogin:
+    """用 Edge 登录抖音后自动抓 Cookie。
+
+    做法：以调试模式启动 Edge（--remote-debugging-port），用户在弹出的
+    Edge 窗口里扫码/登录抖音，登录完点 GUI 上的按钮，这里再走 Chrome
+    DevTools 协议（Network.getAllCookies）把 Cookie 读出来。登录态存在
+    exe 目录下的 .edge-profile 里，下次不用重新登录。
+    只依赖 websocket-client 一个小库（pip install websocket-client），
+    不用装 Playwright/Chromium。
+    """
+
+    PORT = 9222
+
+    def __init__(self):
+        self.proc: subprocess.Popen | None = None
+        self.edge = find_edge_exe()
+
+    def launch(self) -> None:
+        if not self.edge:
+            raise RuntimeError("没找到本机 Edge 浏览器，请先确认 Windows 自带的 Edge 能打开。")
+        profile = SCRIPT_DIR / ".edge-profile"
+        self.proc = subprocess.Popen(
+            [
+                self.edge,
+                f"--remote-debugging-port={self.PORT}",
+                f"--user-data-dir={profile}",
+                "--no-first-run",
+                "https://www.douyin.com/",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.PORT}/json/version", timeout=2
+                ) as resp:
+                    if resp.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.5)
+        raise RuntimeError("Edge 调试端口没起来，请关闭已打开的 Edge 再试一次。")
+
+    def fetch_cookie(self) -> str:
+        try:
+            import websocket  # websocket-client
+        except ImportError as exc:
+            raise RuntimeError(
+                "缺少 websocket-client 库：源码版请先运行 pip install websocket-client 再试。"
+            ) from exc
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self.PORT}/json/list", timeout=5
+        ) as resp:
+            targets = json.loads(resp.read().decode("utf-8"))
+        ws_url = None
+        for t in targets:
+            if t.get("type") == "page" and "douyin.com" in (t.get("url") or ""):
+                ws_url = t.get("webSocketDebuggerUrl")
+                break
+        if not ws_url:
+            raise RuntimeError("没找到抖音页面，请确认 Edge 里打开的是 douyin.com 且已登录。")
+        ws = websocket.create_connection(ws_url, timeout=10)
+        try:
+            ws.send(json.dumps({"id": 1, "method": "Network.enable"}))
+            ws.recv()
+            ws.send(json.dumps({"id": 2, "method": "Network.getAllCookies"}))
+            while True:
+                msg = json.loads(ws.recv())
+                if msg.get("id") == 2:
+                    break
+        finally:
+            ws.close()
+        cookies = msg.get("result", {}).get("cookies", [])
+        parts = [
+            f"{c['name']}={c['value']}"
+            for c in cookies
+            if c.get("domain", "").endswith("douyin.com") and c.get("value")
+        ]
+        cookie = "; ".join(parts)
+        if "odin_tt" not in cookie:
+            raise RuntimeError(
+                "抓到了 Cookie 但里面没有 odin_tt，看起来还没登录成功，请在 Edge 里登录后再点一次。"
+            )
+        return cookie
+
+    def close(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+            except Exception:
+                pass
+        self.proc = None
+
+
+def open_folder(path: Path) -> None:
+    if os.name == "nt":
+        os.startfile(path)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
 
 
 def extract_sec_user_id_from_text(url: str) -> str:
@@ -125,6 +252,8 @@ class App(tk.Tk):
         self._total = 0
         self._downloaded = 0
         self._state = self._load_state()
+        self._edge_login: EdgeLogin | None = None
+        self._login_queue: queue.Queue = queue.Queue()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -160,6 +289,24 @@ class App(tk.Tk):
         ttk.Label(self, text="Cookie（抖音）：").pack(anchor="w", **pad)
         self.cookie_text = tk.Text(self, height=3)
         self.cookie_text.pack(fill="x", **pad)
+        login_row = ttk.Frame(self)
+        login_row.pack(fill="x", **pad)
+        self.login_btn = ttk.Button(
+            login_row, text="登录抖音，自动获取 Cookie", command=self._on_login
+        )
+        self.login_btn.pack(side="left")
+        self.fetch_cookie_btn = ttk.Button(
+            login_row,
+            text="我已登录，获取 Cookie",
+            command=self._on_fetch_cookie,
+            state="disabled",
+        )
+        self.fetch_cookie_btn.pack(side="left", padx=(6, 0))
+        ttk.Label(
+            self,
+            text="点左边的按钮会弹出 Edge，在里面扫码登录抖音，登录完点“我已登录”就行，不用再手动复制 Cookie。",
+            foreground="gray",
+        ).pack(anchor="w", padx=10)
         ttk.Label(
             self,
             text="留空则用已保存的配置（Volume/settings.json 里的 cookie）；填了就保存并覆盖。",
@@ -173,6 +320,7 @@ class App(tk.Tk):
         self.folder_entry.pack(side="left", fill="x", expand=True)
         self.folder_entry.insert(0, self._state.get("root", str(SCRIPT_DIR)))
         ttk.Button(folder_row, text="浏览…", command=self._choose_folder).pack(side="left", padx=(6, 0))
+        ttk.Button(folder_row, text="打开下载目录", command=self._open_download_folder).pack(side="left", padx=(6, 0))
         ttk.Label(
             self,
             text="文件将存到该目录下的 Download 文件夹（原项目 root + folder_name 的规则）。",
@@ -209,10 +357,85 @@ class App(tk.Tk):
             self.folder_entry.delete(0, tk.END)
             self.folder_entry.insert(0, d)
 
+    def _open_download_folder(self):
+        root_dir = self.folder_entry.get().strip() or str(SCRIPT_DIR)
+        download_dir = Path(root_dir) / "Download"
+        try:
+            download_dir.mkdir(parents=True, exist_ok=True)
+            open_folder(download_dir)
+        except Exception as exc:  # noqa: BLE001 - 路径打不开时原样提示
+            messagebox.showwarning("打不开", f"下载目录打不开：{exc}")
+
+    # ---------- 登录拿 Cookie ----------
+    def _on_login(self):
+        if self._edge_login is not None:
+            return
+        self.login_btn.configure(state="disabled")
+        self.status_label.configure(text="正在打开 Edge，请在里面登录抖音…")
+        threading.Thread(target=self._login_worker, daemon=True).start()
+
+    def _login_worker(self):
+        login = EdgeLogin()
+        try:
+            login.launch()
+        except Exception as exc:  # noqa: BLE001 - 启动失败原样显示
+            self._login_queue.put(("error", str(exc)))
+            return
+        self._edge_login = login
+        self._login_queue.put(("opened", "Edge 已打开，请在里面登录抖音，登录完点“我已登录，获取 Cookie”。"))
+
+    def _on_fetch_cookie(self):
+        if self._edge_login is None:
+            messagebox.showwarning("先登录", "请先点“登录抖音，自动获取 Cookie”，在 Edge 里登录后再点这个。")
+            return
+        self.fetch_cookie_btn.configure(state="disabled")
+        self.status_label.configure(text="正在从 Edge 读取 Cookie…")
+        threading.Thread(target=self._fetch_cookie_worker, daemon=True).start()
+
+    def _fetch_cookie_worker(self):
+        login = self._edge_login
+        try:
+            cookie = login.fetch_cookie()  # type: ignore[union-attr]
+        except Exception as exc:  # noqa: BLE001 - 抓取失败原样显示
+            self._login_queue.put(("error", str(exc)))
+            return
+        self._login_queue.put(("cookie", cookie))
+
+    def _poll_login(self):
+        try:
+            while True:
+                kind, payload = self._login_queue.get_nowait()
+                if kind == "opened":
+                    self.fetch_cookie_btn.configure(state="normal")
+                    self.status_label.configure(text=payload)
+                    self._log(f"[GUI] {payload}\n")
+                elif kind == "cookie":
+                    self.cookie_text.delete("1.0", tk.END)
+                    self.cookie_text.insert("1.0", payload)
+                    self.status_label.configure(text="Cookie 已获取，填好了，点“开始下载”就行。")
+                    self._log("[GUI] Cookie 已从 Edge 自动获取并填入。\n")
+                    if self._edge_login is not None:
+                        self._edge_login.close()
+                        self._edge_login = None
+                    self.login_btn.configure(state="normal")
+                    self.fetch_cookie_btn.configure(state="disabled")
+                elif kind == "error":
+                    messagebox.showwarning("登录拿 Cookie 失败", payload)
+                    self.status_label.configure(text="就绪")
+                    if self._edge_login is not None:
+                        self._edge_login.close()
+                        self._edge_login = None
+                    self.login_btn.configure(state="normal")
+                    self.fetch_cookie_btn.configure(state="disabled")
+        except queue.Empty:
+            pass
+
     def _on_close(self):
         if self._running:
             messagebox.showwarning("正在下载", "正在下载中，请等下载结束后再关闭窗口。")
             return
+        if self._edge_login is not None:
+            self._edge_login.close()
         self.destroy()
 
     # ---------- 日志 ----------
@@ -221,6 +444,7 @@ class App(tk.Tk):
             self._log_queue.put(line + "\n")
 
     def _poll_log(self):
+        self._poll_login()
         try:
             while True:
                 line = self._log_queue.get_nowait()
